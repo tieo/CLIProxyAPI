@@ -365,7 +365,9 @@ func ConvertAntigravityResponseToOpenAI(_ context.Context, _ string, originalReq
 					if willContinue {
 						_ = fcDoc.Set("function.arguments", antigravityOpenAIStartArguments(active, fcArgsResult))
 					} else {
-						_ = fcDoc.Set("function.arguments", fcArgsResult.Raw)
+						// The request added a required placeholder to schemas with
+						// none; the client's own schema does not allow it.
+						_ = fcDoc.Set("function.arguments", util.CleanClaudeToolArgumentsWithTranslated(fcArgsResult.Raw, fcName, originalRequestRawJSON, requestRawJSON))
 						active.ArgumentsStarted = true
 						active.ArgumentsClosed = true
 					}
@@ -711,9 +713,24 @@ func ConvertAntigravityResponseToOpenAINonStream(_ context.Context, _ string, or
 	if responseResult.Exists() {
 		responseJSON := restoreAntigravityOpenAIFunctionNames([]byte(responseResult.Raw), originalRequestRawJSON)
 		// Function names are already restored above; pass nil for originalRequestRawJSON to prevent double restoration.
-		return ConvertGeminiResponseToOpenAINonStreamWithMediaMIMEType(nil, requestRawJSON, responseJSON, antigravitygemini.AntigravityResponseMediaMIMEType)
+		out := ConvertGeminiResponseToOpenAINonStreamWithMediaMIMEType(nil, requestRawJSON, responseJSON, antigravitygemini.AntigravityResponseMediaMIMEType)
+		return stripAntigravityOpenAIPlaceholders(out, originalRequestRawJSON, requestRawJSON)
 	}
 	return []byte{}
+}
+
+// stripAntigravityOpenAIPlaceholders removes the placeholder arguments the
+// request translation added from every tool call of a complete response.
+func stripAntigravityOpenAIPlaceholders(response, originalRequestRawJSON, requestRawJSON []byte) []byte {
+	doc := ojson.NewDoc(response)
+	for c, choice := range ojson.GetBytesNoCopy(response, "choices").Array() {
+		for t, call := range choice.Get("message.tool_calls").Array() {
+			args := call.Get("function.arguments").String()
+			cleaned := util.CleanClaudeToolArgumentsWithTranslated(args, call.Get("function.name").String(), originalRequestRawJSON, requestRawJSON)
+			_ = doc.Set(fmt.Sprintf("choices.%d.message.tool_calls.%d.function.arguments", c, t), cleaned)
+		}
+	}
+	return doc.Bytes()
 }
 
 func restoreAntigravityOpenAIFunctionNames(rawJSON, originalRequestRawJSON []byte) []byte {
